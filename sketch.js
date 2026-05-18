@@ -2218,10 +2218,40 @@ function renderFrame(p) {
     }
   }
 
+  drawIllustrationWatermark(pg);
+
   const dims = scaledDims();
   p.resizeCanvas(dims.w, dims.h);
   p.smooth();
   p.image(pg, 0, 0, dims.w, dims.h);
+}
+
+function watermarkMetrics() {
+  const fmt = getFormat();
+  return {
+    x: Math.round(fmt.w * 0.04),
+    y: Math.round(fmt.h * 0.965),
+    size: Math.round(fmt.w * 0.018),
+    lineHeight: Math.round(fmt.w * 0.024),
+  };
+}
+
+function drawIllustrationWatermark(g) {
+  const { x, y, size, lineHeight } = watermarkMetrics();
+  const fmt = getFormat();
+  g.push();
+  g.noStroke();
+  g.fill(WATERMARK_COLOR);
+  g.textFont("JetBrains Mono");
+  g.textSize(size);
+  g.textAlign(g.LEFT, g.BOTTOM);
+  WATERMARK_LINES.forEach((line, index) => {
+    const offset = (WATERMARK_LINES.length - index - 1) * lineHeight;
+    g.text(line, x, y - offset);
+  });
+  g.textAlign(g.RIGHT, g.BOTTOM);
+  g.text(AUTHOR_MARK_TEXT, fmt.w - x, y);
+  g.pop();
 }
 
 // ── COLOR HELPERS ──────────────────────────────────────────────────────────
@@ -2238,6 +2268,9 @@ function darkenHex(hex, f) {
 
 const RED_ACCENT = "#CC2020";
 const EXPORT_BASENAME = "randomanimalsoftheworld";
+const WATERMARK_LINES = ["random animals", "of the world :)"];
+const AUTHOR_MARK_TEXT = "by @rafita.studio";
+const WATERMARK_COLOR = "#CFC8BA";
 const ASCII_FONT_STACK = "Chakra Petch, JetBrains Mono, monospace";
 const ASCII_CHAR_POOL = "ABDEGHKMNOPRSTUVWXYZ23456890";
 const LOCAL_CREATIONS_KEY = "randomAnimals.creations";
@@ -3598,7 +3631,13 @@ function svgCreatureParts(dog, creatureIndex) {
 
 function exportSVG() {
   const fmt = getFormat();
+  const watermark = watermarkMetrics();
   const content = state.creatures.map(svgCreatureParts).join("\n");
+  const watermarkSvg = WATERMARK_LINES.map((line, index) => {
+    const offset = (WATERMARK_LINES.length - index - 1) * watermark.lineHeight;
+    return `<text x="${watermark.x}" y="${watermark.y - offset}" fill="${WATERMARK_COLOR}" font-family="'JetBrains Mono', monospace" font-size="${watermark.size}" text-anchor="start" dominant-baseline="text-after-edge">${line}</text>`;
+  }).join("\n");
+  const authorSvg = `<text x="${fmt.w - watermark.x}" y="${watermark.y}" fill="${WATERMARK_COLOR}" font-family="'JetBrains Mono', monospace" font-size="${watermark.size}" text-anchor="end" dominant-baseline="text-after-edge">${AUTHOR_MARK_TEXT}</text>`;
   const svg = [
     `<?xml version="1.0" encoding="UTF-8"?>`,
     `<svg xmlns="http://www.w3.org/2000/svg" width="${fmt.w}" height="${fmt.h}" viewBox="0 0 ${fmt.w} ${fmt.h}">`,
@@ -3606,6 +3645,8 @@ function exportSVG() {
     `<g id="creatures">`,
     content,
     `</g>`,
+    watermarkSvg,
+    authorSvg,
     `</svg>`,
   ].join("\n");
   const blob = new Blob([svg], { type: "image/svg+xml;charset=utf-8" });
