@@ -2228,11 +2228,12 @@ function renderFrame(p) {
 
 function watermarkMetrics() {
   const fmt = getFormat();
+  const signatureScale = state.landscape ? 0.7 : 1;
   return {
     x: Math.round(fmt.w * 0.04),
     y: Math.round(fmt.h * 0.965),
-    size: Math.round(fmt.w * 0.018),
-    lineHeight: Math.round(fmt.w * 0.024),
+    size: Math.round(fmt.w * 0.018 * signatureScale),
+    lineHeight: Math.round(fmt.w * 0.024 * signatureScale),
   };
 }
 
