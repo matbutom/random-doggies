@@ -25,6 +25,9 @@ const PALETTE = [
   "#E86060", // rojo
 ];
 const BLACK = "#1A1A1A";
+const AUTHOR_STAMP_PATH = "assets/rafitaSello.svg";
+const AUTHOR_STAMP_VIEWBOX = { w: 995.08, h: 983.29 };
+const AUTHOR_STAMP_ALPHA = 0.28;
 const MAX_DETAIL_COLS = 150;
 
 // ── HAND-CRAFTED TEMPLATES ──────────────────────────────────────────────────
@@ -1991,6 +1994,8 @@ const state = {
   pixelCols: 100,
   seed: null,
   creatures: [],
+  showGrid: false,
+  gridColor: "#2a2a2a",
   needsRedraw: true,
   effects: {
     dither: false,
@@ -2013,7 +2018,16 @@ function mulberry32(seed) {
   };
 }
 
-let pg, rng, sketchP;
+let pg, rng, sketchP, authorStampImage;
+
+function initAuthorStamp(p) {
+  authorStampImage = new Image();
+  authorStampImage.onload = () => {
+    state.needsRedraw = true;
+    p.loop();
+  };
+  authorStampImage.src = AUTHOR_STAMP_PATH;
+}
 
 // ── HISTORY / UNDO ──────────────────────────────────────────────────────────
 const HISTORY_LIMIT = 30;
@@ -2033,6 +2047,8 @@ function createStateSnapshot() {
     seed: state.seed,
     format: state.format,
     landscape: state.landscape,
+    showGrid: state.showGrid,
+    gridColor: state.gridColor,
     effects: JSON.parse(JSON.stringify(state.effects)),
     creatures: state.creatures.map(cloneCreatureState),
   };
@@ -2043,6 +2059,8 @@ function restoreStateSnapshot(snapshot) {
   state.seed = snapshot.seed;
   state.format = snapshot.format;
   state.landscape = snapshot.landscape;
+  state.showGrid = Boolean(snapshot.showGrid);
+  state.gridColor = snapshot.gridColor || "#2a2a2a";
   state.effects = JSON.parse(JSON.stringify(snapshot.effects));
   state.creatures = snapshot.creatures.map((c) => cloneCreatureState(c));
   syncUI();
@@ -2077,6 +2095,9 @@ function syncUI() {
   const metaDogs = document.getElementById("meta-dogs");
   const btnA4 = document.getElementById("btn-a4");
   const btnA3 = document.getElementById("btn-a3");
+  const btnGrid = document.getElementById("btn-grid");
+  const inputGridColor = document.getElementById("input-grid-color");
+  const inputAnimalColor = document.getElementById("input-animal-color");
 
   if (slider) slider.value = state.pixelCols;
   if (metaPixel) metaPixel.textContent = `${state.pixelCols} columnas`;
@@ -2111,6 +2132,15 @@ function syncUI() {
   }
   if (btnA4) btnA4.classList.toggle("active", state.format === "A4");
   if (btnA3) btnA3.classList.toggle("active", state.format === "A3");
+  if (btnGrid) {
+    btnGrid.classList.toggle("on", state.showGrid);
+    btnGrid.textContent = state.showGrid ? "[ grilla: on ]" : "[ grilla: off ]";
+    btnGrid.setAttribute("aria-pressed", state.showGrid ? "true" : "false");
+  }
+  if (inputGridColor) inputGridColor.value = state.gridColor;
+  if (inputAnimalColor && state.creatures[0]?.color) {
+    inputAnimalColor.value = state.creatures[0].color.toLowerCase();
+  }
   const btnUndo = document.getElementById("btn-undo");
   if (btnUndo) {
     btnUndo.disabled = state.history.length === 0;
@@ -2163,6 +2193,7 @@ new p5(function (p) {
     const fmt = getFormat();
     pg = p.createGraphics(fmt.w, fmt.h);
 
+    initAuthorStamp(p);
     wireUI(p);
     generateCreatures(1);
     syncUI();
@@ -2207,6 +2238,10 @@ function renderFrame(p) {
 
   pg.background(CANVAS_BG);
 
+  if (state.showGrid) {
+    drawPixelGrid(pg);
+  }
+
   for (const dog of state.creatures) {
     if (
       state.effects.pixelShape === "square" &&
@@ -2237,9 +2272,23 @@ function watermarkMetrics() {
   };
 }
 
+function authorStampMetrics() {
+  const fmt = getFormat();
+  const watermark = watermarkMetrics();
+  const scale = state.landscape ? 0.7 : 1;
+  const w = Math.round(fmt.w * 0.075 * scale);
+  const h = Math.round(w * (AUTHOR_STAMP_VIEWBOX.h / AUTHOR_STAMP_VIEWBOX.w));
+
+  return {
+    x: fmt.w - watermark.x - w,
+    y: watermark.y - h,
+    w,
+    h,
+  };
+}
+
 function drawIllustrationWatermark(g) {
   const { x, y, size, lineHeight } = watermarkMetrics();
-  const fmt = getFormat();
   g.push();
   g.noStroke();
   g.fill(WATERMARK_COLOR);
@@ -2250,9 +2299,98 @@ function drawIllustrationWatermark(g) {
     const offset = (WATERMARK_LINES.length - index - 1) * lineHeight;
     g.text(line, x, y - offset);
   });
-  g.textAlign(g.RIGHT, g.BOTTOM);
-  g.text(AUTHOR_MARK_TEXT, fmt.w - x, y);
   g.pop();
+
+  if (authorStampImage?.complete && authorStampImage.naturalWidth > 0) {
+    const stamp = authorStampMetrics();
+    const ctx = g.drawingContext;
+    ctx.save();
+    ctx.globalAlpha = AUTHOR_STAMP_ALPHA;
+    ctx.drawImage(authorStampImage, stamp.x, stamp.y, stamp.w, stamp.h);
+    ctx.restore();
+  }
+}
+
+function gridSafeBounds() {
+  const fmt = getFormat();
+  const pageMargin = Math.round(Math.min(fmt.w, fmt.h) * 0.045);
+  const watermark = watermarkMetrics();
+  const watermarkTextTop =
+    watermark.y - (WATERMARK_LINES.length - 1) * watermark.lineHeight - watermark.size;
+  const protectedTop = Math.min(watermarkTextTop, authorStampMetrics().y);
+  const watermarkGap = Math.round(Math.min(fmt.w, fmt.h) * 0.025);
+
+  return {
+    left: pageMargin,
+    top: pageMargin,
+    right: fmt.w - pageMargin,
+    bottom: Math.min(fmt.h - pageMargin, protectedTop - watermarkGap),
+  };
+}
+
+function gridAreaForCreature(dog) {
+  const { grid, cellSize, startX, startY } = dog;
+  const bounds = spriteBounds(grid);
+  const marginCells = 3;
+  const safe = gridSafeBounds();
+
+  const desiredC0 = bounds.minC - marginCells;
+  const desiredC1 = bounds.maxC + marginCells + 1;
+  const desiredR0 = bounds.minR - marginCells;
+  const desiredR1 = bounds.maxR + marginCells + 1;
+
+  const safeC0 = Math.ceil((safe.left - startX) / cellSize);
+  const safeC1 = Math.floor((safe.right - startX) / cellSize);
+  const safeR0 = Math.ceil((safe.top - startY) / cellSize);
+  const safeR1 = Math.floor((safe.bottom - startY) / cellSize);
+
+  const c0 = Math.max(desiredC0, safeC0);
+  const c1 = Math.min(desiredC1, safeC1);
+  const r0 = Math.max(desiredR0, safeR0);
+  const r1 = Math.min(desiredR1, safeR1);
+
+  if (c1 <= c0 || r1 <= r0) return null;
+
+  return {
+    c0,
+    c1,
+    r0,
+    r1,
+    left: startX + c0 * cellSize,
+    top: startY + r0 * cellSize,
+    right: startX + c1 * cellSize,
+    bottom: startY + r1 * cellSize,
+  };
+}
+
+function drawPixelGrid(g) {
+  for (const dog of state.creatures) {
+    const area = gridAreaForCreature(dog);
+    if (!area) continue;
+
+    const { cellSize, startX, startY } = dog;
+    const weight = Math.max(1, Math.min(3, cellSize * 0.035));
+
+    g.push();
+    g.noFill();
+    g.stroke(gridLineColor());
+    g.strokeWeight(weight);
+
+    for (let c = area.c0; c <= area.c1; c++) {
+      const x = startX + c * cellSize;
+      g.line(x, area.top, x, area.bottom);
+    }
+
+    for (let r = area.r0; r <= area.r1; r++) {
+      const y = startY + r * cellSize;
+      g.line(area.left, y, area.right, y);
+    }
+
+    g.stroke(gridBorderColor());
+    g.strokeWeight(weight * 1.35);
+    g.rect(area.left, area.top, area.right - area.left, area.bottom - area.top);
+    g.pop();
+  }
 }
 
 // ── COLOR HELPERS ──────────────────────────────────────────────────────────
@@ -2261,7 +2399,30 @@ function darkenHex(hex, f) {
   const r = parseInt(hex.slice(1, 3), 16);
   const g = parseInt(hex.slice(3, 5), 16);
   const b = parseInt(hex.slice(5, 7), 16);
-  return `rgb(${(r * f) | 0},${(g * f) | 0},${(b * f) | 0})`;
+  const toHex = (n) =>
+    Math.max(0, Math.min(255, Math.round(n))).toString(16).padStart(2, "0");
+  return `#${toHex(r * f)}${toHex(g * f)}${toHex(b * f)}`;
+}
+
+function hexToRgb(hex) {
+  return {
+    r: parseInt(hex.slice(1, 3), 16),
+    g: parseInt(hex.slice(3, 5), 16),
+    b: parseInt(hex.slice(5, 7), 16),
+  };
+}
+
+function colorWithAlpha(hex, alpha) {
+  const { r, g, b } = hexToRgb(hex);
+  return `rgba(${r}, ${g}, ${b}, ${alpha})`;
+}
+
+function gridLineColor() {
+  return colorWithAlpha(state.gridColor, GRID_LINE_ALPHA);
+}
+
+function gridBorderColor() {
+  return colorWithAlpha(darkenHex(state.gridColor, 0.72), GRID_BORDER_ALPHA);
 }
 
 // ── CELL DRAW ──────────────────────────────────────────────────────────────
@@ -2270,8 +2431,9 @@ function darkenHex(hex, f) {
 const RED_ACCENT = "#CC2020";
 const EXPORT_BASENAME = "randomanimalsoftheworld";
 const WATERMARK_LINES = ["random animals", "of the world :)"];
-const AUTHOR_MARK_TEXT = "by @rafita.studio";
 const WATERMARK_COLOR = "#CFC8BA";
+const GRID_LINE_ALPHA = 0.18;
+const GRID_BORDER_ALPHA = 0.34;
 const ASCII_FONT_STACK = "Chakra Petch, JetBrains Mono, monospace";
 const ASCII_CHAR_POOL = "ABDEGHKMNOPRSTUVWXYZ23456890";
 const LOCAL_CREATIONS_KEY = "randomAnimals.creations";
@@ -3043,6 +3205,7 @@ function generateCreatures(count, keepSeed = false) {
     state.creatures.length > 0 ? state.creatures[0].species : "creature";
   document.getElementById("meta-dogs").textContent =
     `× ${count} ${label}${count > 1 ? "s" : ""}`;
+  syncUI();
   state.needsRedraw = true;
 }
 
@@ -3236,6 +3399,39 @@ function wireUI(p) {
     p.loop();
   });
 
+  const btnGrid = document.getElementById("btn-grid");
+  if (btnGrid) {
+    btnGrid.addEventListener("click", () => {
+      pushHistory();
+      state.showGrid = !state.showGrid;
+      syncUI();
+      state.needsRedraw = true;
+      p.loop();
+    });
+  }
+
+  const inputGridColor = document.getElementById("input-grid-color");
+  if (inputGridColor) {
+    inputGridColor.addEventListener("pointerdown", pushHistory);
+    inputGridColor.addEventListener("input", () => {
+      state.gridColor = inputGridColor.value;
+      state.needsRedraw = true;
+      p.loop();
+    });
+  }
+
+  const inputAnimalColor = document.getElementById("input-animal-color");
+  if (inputAnimalColor) {
+    inputAnimalColor.addEventListener("pointerdown", pushHistory);
+    inputAnimalColor.addEventListener("input", () => {
+      for (const creature of state.creatures) {
+        creature.color = inputAnimalColor.value;
+      }
+      state.needsRedraw = true;
+      p.loop();
+    });
+  }
+
   const R = () => Math.random();
   const Ri = (n) => Math.floor(R() * n);
   const Rp = (...arr) => arr[Ri(arr.length)];
@@ -3387,6 +3583,7 @@ function wireUI(p) {
       } while (c === creature.color && PALETTE.length > 1);
       creature.color = c;
     }
+    syncUI();
     state.needsRedraw = true;
     p.loop();
   });
@@ -3630,19 +3827,54 @@ function svgCreatureParts(dog, creatureIndex) {
   return parts.join("\n");
 }
 
+function svgPixelGridParts(dog) {
+  const area = gridAreaForCreature(dog);
+  if (!area) return "";
+
+  const { cellSize, startX, startY } = dog;
+  const weight = Math.max(1, Math.min(3, cellSize * 0.035));
+  const borderColor = darkenHex(state.gridColor, 0.72);
+  const parts = [];
+
+  for (let c = area.c0; c <= area.c1; c++) {
+    const x = startX + c * cellSize;
+    parts.push(
+      `<line x1="${x}" y1="${area.top}" x2="${x}" y2="${area.bottom}" stroke="${state.gridColor}" stroke-opacity="${GRID_LINE_ALPHA}" stroke-width="${weight}" />`,
+    );
+  }
+
+  for (let r = area.r0; r <= area.r1; r++) {
+    const y = startY + r * cellSize;
+    parts.push(
+      `<line x1="${area.left}" y1="${y}" x2="${area.right}" y2="${y}" stroke="${state.gridColor}" stroke-opacity="${GRID_LINE_ALPHA}" stroke-width="${weight}" />`,
+    );
+  }
+
+  parts.push(
+    `<rect x="${area.left}" y="${area.top}" width="${area.right - area.left}" height="${area.bottom - area.top}" fill="none" stroke="${borderColor}" stroke-opacity="${GRID_BORDER_ALPHA}" stroke-width="${weight * 1.35}" />`,
+  );
+
+  return parts.join("\n");
+}
+
 function exportSVG() {
   const fmt = getFormat();
   const watermark = watermarkMetrics();
+  const stamp = authorStampMetrics();
   const content = state.creatures.map(svgCreatureParts).join("\n");
+  const grid = state.showGrid
+    ? state.creatures.map(svgPixelGridParts).filter(Boolean).join("\n")
+    : "";
   const watermarkSvg = WATERMARK_LINES.map((line, index) => {
     const offset = (WATERMARK_LINES.length - index - 1) * watermark.lineHeight;
     return `<text x="${watermark.x}" y="${watermark.y - offset}" fill="${WATERMARK_COLOR}" font-family="'JetBrains Mono', monospace" font-size="${watermark.size}" text-anchor="start" dominant-baseline="text-after-edge">${line}</text>`;
   }).join("\n");
-  const authorSvg = `<text x="${fmt.w - watermark.x}" y="${watermark.y}" fill="${WATERMARK_COLOR}" font-family="'JetBrains Mono', monospace" font-size="${watermark.size}" text-anchor="end" dominant-baseline="text-after-edge">${AUTHOR_MARK_TEXT}</text>`;
+  const authorSvg = `<image href="${AUTHOR_STAMP_PATH}" x="${stamp.x}" y="${stamp.y}" width="${stamp.w}" height="${stamp.h}" opacity="${AUTHOR_STAMP_ALPHA}" />`;
   const svg = [
     `<?xml version="1.0" encoding="UTF-8"?>`,
     `<svg xmlns="http://www.w3.org/2000/svg" width="${fmt.w}" height="${fmt.h}" viewBox="0 0 ${fmt.w} ${fmt.h}">`,
     `<rect width="100%" height="100%" fill="${CANVAS_BG}" />`,
+    grid ? `<g id="pixel-grid" shape-rendering="crispEdges">\n${grid}\n</g>` : "",
     `<g id="creatures">`,
     content,
     `</g>`,
